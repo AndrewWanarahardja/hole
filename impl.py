@@ -23,10 +23,11 @@ from lensing3d import (
 
 
 def convert_to_surface(image: Image.Image, target_size: tuple[int, int] | None = None) -> pygame.Surface:
-    """Mengonversi PIL Image RGB menjadi Pygame Surface, opsional dengan resize ke ukuran viewport."""
+    """Mengonversi PIL Image RGB menjadi Pygame Surface, opsional di-scale dengan smoothscale."""
+    surf = pygame.image.frombytes(image.tobytes(), image.size, image.mode)
     if target_size is not None and image.size != target_size:
-        image = image.resize(target_size, Image.Resampling.BILINEAR)
-    return pygame.image.frombytes(image.tobytes(), image.size, image.mode)
+        surf = pygame.transform.smoothscale(surf, target_size)
+    return surf
 
 
 def draw_slider(
@@ -86,8 +87,9 @@ def main() -> None:
     panel_width = 260
 
     backgrounds = ["starfield_loop_2.jpg", "porygon.jpg"]
-    sky_mipmaps = [build_skybox_mipmaps(Image.open(path)) for path in backgrounds]
+    sky_mipmaps: list[list[np.ndarray] | None] = [None] * len(backgrounds)
     bg_index = 0
+    sky_mipmaps[bg_index] = build_skybox_mipmaps(Image.open(backgrounds[bg_index]))
 
     # Prekomputasi LUT pembelokan Bruneton sekali saja saat startup
     print("Precomputing Schwarzschild deflection LUT...")
@@ -161,7 +163,9 @@ def main() -> None:
                         planet_orbit = slider_value_linear(mx, sx, sw, min_orbit, max_orbit)
                         needs_render, render_preview = True, True
                     elif btn_next.collidepoint(mx, my):
-                        bg_index = (bg_index + 1) % len(sky_mipmaps)
+                        bg_index = (bg_index + 1) % len(backgrounds)
+                        if sky_mipmaps[bg_index] is None:
+                            sky_mipmaps[bg_index] = build_skybox_mipmaps(Image.open(backgrounds[bg_index]))
                         needs_render, render_preview = True, False
                     elif btn_disk.collidepoint(mx, my):
                         show_disk = not show_disk
@@ -254,7 +258,6 @@ def main() -> None:
         clock.tick(60)
 
     pygame.quit()
-
 
 if __name__ == "__main__":
     main()

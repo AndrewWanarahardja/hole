@@ -81,9 +81,9 @@ def draw_button(
 
 def main() -> None:
     """Entry point aplikasi interaktif 3D Black Hole Gravitational Lensing."""
-    # Dimensi viewport 3D dan resolusi preview cepat saat drag
-    view_w, view_h = 720, 420
-    preview_w, preview_h = 200, 116
+    # Dimensi viewport 3D dan resolusi preview cepat saat drag / animasi
+    view_w, view_h = 720, 480
+    preview_w, preview_h = 200, 134
     panel_width = 260
 
     backgrounds = ["starfield_loop_2.jpg", "porygon.jpg"]
@@ -118,18 +118,44 @@ def main() -> None:
     show_disk = True
     show_planet = True
     use_lut_aa = True
+    bloom = True
+    relativistic = True
+    animating = False
+    disk_spin = 0.0
+    view_modes = ["shaded", "deflection", "lod", "fate"]
+    view_idx = 0
+
+    presets = [
+        ("P1: Gargantua", 14.5, 0.0, 12.0, 158.0),
+        ("P2: Ring", 15.0, 0.0, 2.0, 180.0),
+        ("P3: Top", 18.0, 0.0, 72.0, 140.0),
+    ]
 
     # Layout panel kontrol kanan
     sx = view_w + 25
     sw = panel_width - 50
-    slider_y_rs = 55
-    slider_y_dist = 120
-    slider_y_planet = 185
+    slider_y_rs = 42
+    slider_y_dist = 92
+    slider_y_planet = 142
 
-    btn_next = pygame.Rect(sx, 225, sw, 32)
-    btn_disk = pygame.Rect(sx, 268, sw, 32)
-    btn_planet = pygame.Rect(sx, 311, sw, 32)
-    btn_aa = pygame.Rect(sx, 354, sw, 32)
+    bh = 28
+    gap = 6
+    by = 170
+    btn_next = pygame.Rect(sx, by + (bh + gap) * 0, sw, bh)
+    btn_disk = pygame.Rect(sx, by + (bh + gap) * 1, sw, bh)
+    btn_planet = pygame.Rect(sx, by + (bh + gap) * 2, sw, bh)
+    btn_aa = pygame.Rect(sx, by + (bh + gap) * 3, sw, bh)
+    btn_bloom = pygame.Rect(sx, by + (bh + gap) * 4, sw, bh)
+    btn_rel = pygame.Rect(sx, by + (bh + gap) * 5, sw, bh)
+    btn_view = pygame.Rect(sx, by + (bh + gap) * 6, sw, bh)
+    btn_anim = pygame.Rect(sx, by + (bh + gap) * 7, sw, bh)
+
+    pw = (sw - 8) // 3
+    preset_y = by + (bh + gap) * 8 + 2
+    btn_p1 = pygame.Rect(sx, preset_y, pw, 26)
+    btn_p2 = pygame.Rect(sx + pw + 4, preset_y, pw, 26)
+    btn_p3 = pygame.Rect(sx + (pw + 4) * 2, preset_y, sw - (pw + 4) * 2, 26)
+    preset_btns = [btn_p1, btn_p2, btn_p3]
 
     active_slider = None
     orbiting = False
@@ -146,6 +172,18 @@ def main() -> None:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 running = False
+
+            elif event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_SPACE:
+                    animating = not animating
+                    needs_render, render_preview = True, animating
+                elif event.key == pygame.K_v:
+                    view_idx = (view_idx + 1) % len(view_modes)
+                    needs_render, render_preview = True, animating
+                elif event.key in (pygame.K_1, pygame.K_2, pygame.K_3):
+                    p_idx = event.key - pygame.K_1
+                    _, cam_dist, cam_yaw, cam_pitch, planet_orbit = presets[p_idx]
+                    needs_render, render_preview = True, animating
 
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 mx, my = event.pos
@@ -176,6 +214,27 @@ def main() -> None:
                     elif btn_aa.collidepoint(mx, my):
                         use_lut_aa = not use_lut_aa
                         needs_render, render_preview = True, False
+                    elif btn_bloom.collidepoint(mx, my):
+                        bloom = not bloom
+                        needs_render, render_preview = True, False
+                    elif btn_rel.collidepoint(mx, my):
+                        relativistic = not relativistic
+                        needs_render, render_preview = True, False
+                    elif btn_view.collidepoint(mx, my):
+                        view_idx = (view_idx + 1) % len(view_modes)
+                        needs_render, render_preview = True, False
+                    elif btn_anim.collidepoint(mx, my):
+                        animating = not animating
+                        needs_render, render_preview = True, animating
+                    elif btn_p1.collidepoint(mx, my):
+                        _, cam_dist, cam_yaw, cam_pitch, planet_orbit = presets[0]
+                        needs_render, render_preview = True, animating
+                    elif btn_p2.collidepoint(mx, my):
+                        _, cam_dist, cam_yaw, cam_pitch, planet_orbit = presets[1]
+                        needs_render, render_preview = True, animating
+                    elif btn_p3.collidepoint(mx, my):
+                        _, cam_dist, cam_yaw, cam_pitch, planet_orbit = presets[2]
+                        needs_render, render_preview = True, animating
                     elif mx < view_w:
                         orbiting = True
                         last_mouse = (mx, my)
@@ -210,6 +269,12 @@ def main() -> None:
                     cam_pitch = float(np.clip(cam_pitch + dy * 0.35, -80.0, 80.0))
                     needs_render, render_preview = True, True
 
+        if animating:
+            disk_spin += 0.14
+            planet_orbit = (planet_orbit + 1.8) % 360.0
+            needs_render = True
+            render_preview = True
+
         if needs_render:
             rw, rh = (preview_w, preview_h) if render_preview else (view_w, view_h)
             steps = 80 if render_preview else 125
@@ -229,6 +294,10 @@ def main() -> None:
                 show_disk=show_disk,
                 use_lut_aa=use_lut_aa,
                 max_steps=steps,
+                disk_spin_time=disk_spin,
+                bloom=bloom,
+                relativistic=relativistic,
+                view_mode=view_modes[view_idx],
             )
             last_render_ms = (time.perf_counter() - t_start) * 1000.0
             surface = convert_to_surface(img, target_size=(view_w, view_h))
@@ -242,13 +311,20 @@ def main() -> None:
         draw_slider(screen, font, sx, slider_y_dist, sw, "Cam Distance", cam_dist, min_dist, max_dist, ".1f")
         draw_slider(screen, font, sx, slider_y_planet, sw, "Planet Orbit (deg)", planet_orbit, min_orbit, max_orbit, ".0f")
 
-        draw_button(screen, font, btn_next, f"Sky: {backgrounds[bg_index][:12]}", active=False)
-        draw_button(screen, font, btn_disk, f"Accretion Disk: {'ON' if show_disk else 'OFF'}", active=show_disk)
-        draw_button(screen, font, btn_planet, f"3D Planet: {'ON' if show_planet else 'OFF'}", active=show_planet)
-        draw_button(screen, font, btn_aa, f"Bruneton LUT AA: {'ON' if use_lut_aa else 'OFF'}", active=use_lut_aa)
+        draw_button(screen, small_font, btn_next, f"Sky: {backgrounds[bg_index][:14]}", active=False)
+        draw_button(screen, small_font, btn_disk, f"Accretion Disk: {'ON' if show_disk else 'OFF'}", active=show_disk)
+        draw_button(screen, small_font, btn_planet, f"3D Planet: {'ON' if show_planet else 'OFF'}", active=show_planet)
+        draw_button(screen, small_font, btn_aa, f"Bruneton LUT AA: {'ON' if use_lut_aa else 'OFF'}", active=use_lut_aa)
+        draw_button(screen, small_font, btn_bloom, f"HDR Bloom: {'ON' if bloom else 'OFF'}", active=bloom)
+        draw_button(screen, small_font, btn_rel, f"Relativistic: {'ON' if relativistic else 'OFF'}", active=relativistic)
+        draw_button(screen, small_font, btn_view, f"View: {view_modes[view_idx]}", active=(view_idx != 0))
+        draw_button(screen, small_font, btn_anim, f"Animate: {'Pause' if animating else 'Play'}", active=animating)
+
+        for btn, label in zip(preset_btns, ["P1", "P2", "P3"]):
+            draw_button(screen, small_font, btn, label, active=False)
 
         info = small_font.render(
-            f"Render: {last_render_ms:.0f} ms | Drag: Orbit | Scroll: Zoom",
+            f"{last_render_ms:.0f} ms | Drag: Orbit | Space: Anim | V: View | 1-3: Presets",
             True,
             (170, 185, 205),
         )

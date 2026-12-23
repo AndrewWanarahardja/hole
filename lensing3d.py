@@ -133,6 +133,7 @@ def build_deflection_lut(u_steps: int = 64, angle_steps: int = 192) -> Deflectio
     inv_metric = 1.0 / np.sqrt(np.maximum(1.0 - u_flat, 1e-5))
     vx = np.cos(d_flat).astype(np.float32)
     vy = (np.sin(d_flat) * inv_metric).astype(np.float32)
+    delta_ode = np.arctan2(vy, vx).astype(np.float32)
 
     # Momentum sudut spesifik h = |r x v| = r0 * v_t
     c_h2 = (-1.5 * (px * vy - py * vx) ** 2).astype(np.float32)
@@ -203,9 +204,12 @@ def build_deflection_lut(u_steps: int = 64, angle_steps: int = 192) -> Deflectio
     if len(active_idx) > 0:
         r_final[active_idx] = r_a
 
-    # Bersihkan sinar yang tertangkap horizon
+    # Bersihkan sinar yang tertangkap horizon; tambahkan offset (delta_ode - delta)
+    # agar sudut belok selaras dengan basis ortonormal pengamat statis lokal.
     captured = r_final <= 1.15
-    deflection = np.where(captured | (d_flat <= 1e-4), 0.0, total_deflection)
+    deflection = np.where(
+        captured | (d_flat <= 1e-4), 0.0, (delta_ode - d_flat) + total_deflection
+    )
     deflection_2d = deflection.reshape(u_steps, angle_steps).astype(np.float32)
 
     return DeflectionLUT(
@@ -495,6 +499,7 @@ def shade_accretion_disk(
     r_in: float,
     r_out: float,
     spin_time: float = 0.0,
+    relativistic: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Menghitung emisi cahaya dan opasitas piringan akresi dengan efek relativistik:
@@ -516,9 +521,12 @@ def shade_accretion_disk(
     cos_alpha = np.sum(v_orb_hat * d_norm, axis=1)
 
     # Kecepatan lokal pengamat statis & faktor redshift gabungan Schwarzschild
-    v_loc = np.sqrt(np.clip(rs / (2.0 * np.maximum(r - rs, 0.1 * rs)), 0.0, 0.85))
-    grav_factor = np.sqrt(np.clip(1.0 - 1.5 * rs / np.maximum(r, 1.51 * rs), 0.05, 1.0))
-    g = grav_factor / np.maximum(1.0 + v_loc * cos_alpha, 0.2)
+    if relativistic:
+        v_loc = np.sqrt(np.clip(rs / (2.0 * np.maximum(r - rs, 0.1 * rs)), 0.0, 0.85))
+        grav_factor = np.sqrt(np.clip(1.0 - 1.5 * rs / np.maximum(r, 1.51 * rs), 0.05, 1.0))
+        g = grav_factor / np.maximum(1.0 + v_loc * cos_alpha, 0.2)
+    else:
+        g = np.ones_like(r)
 
     # Profil suhu radial dan pola filamen spiral plasma prosedural
     u_rad = np.clip((r - r_in) / max(r_out - r_in, 1e-5), 0.0, 1.0)
@@ -547,6 +555,7 @@ def shade_planet(
     ray_dir: np.ndarray,
     planet: Planet3D,
     rs: float,
+    relativistic: bool = True,
 ) -> np.ndarray:
     """
     Melakukan shading 3D standar pada sphere planet:
@@ -614,9 +623,71 @@ def shade_planet(
     lit += atmo_col * fresnel * 0.65
 
     # Redshift gravitasi halus berdasarkan jarak permukaan planet ke black hole
-    r_hit = np.linalg.norm(hit_pos, axis=1, keepdims=True)
-    grav_shift = np.sqrt(np.clip(1.0 - rs / np.maximum(r_hit, 1.05 * rs), 0.25, 1.0))
-    return (lit * grav_shift).astype(np.float32)
+    if relativistic:
+        r_hit = np.linalg.norm(hit_pos, axis=1, keepdims=True)
+        grav_shift = np.sqrt(np.clip(1.0 - rs / np.maximum(r_hit, 1.05 * rs), 0.25, 1.0))
+        return (lit * grav_shift).astype(np.float32)
+    return lit.astype(np.float32)
+
+
+def _blur_1d_5tap(img: np.ndarray, axis: int) -> np.ndarray:
+    """Separable 5-tap Gaussian blur cepat pada satu sumbu memakai padding tepi."""
+    p = np.pad(img, ((2, 2), (0, 0), (0, 0)) if axis == 0 else ((0, 0), (2, 2), (0, 0)), mode="edge")
+    if axis == 0:
+        return (
+            0.06136 * p[:-4]
+            + 0.24477 * p[1:-3]
+            + 0.38774 * p[2:-2]
+            + 0.24477 * p[3:-1]
+            + 0.06136 * p[4:]
+        )
+    return (
+        0.06136 * p[:, :-4]
+        + 0.24477 * p[:, 1:-3]
+        + 0.38774 * p[:, 2:-2]
+        + 0.24477 * p[:, 3:-1]
+        + 0.06136 * p[:, 4:]
+    )
+
+
+def apply_bloom(hdr_img: np.ndarray, threshold: float = 0.75, strength: float = 0.60) -> np.ndarray:
+    """
+    Efek HDR bloom sederhana (bright-pass -> downsample 2x -> 2 pass separable Gaussian ->
+    upsample 2x -> light 3-tap smooth -> additive blend) sebelum ACES tone mapping.
+    """
+    h, w, _ = hdr_img.shape
+    bright = np.maximum(hdr_img - threshold, 0.0)
+
+    # Edge-pad agar ukuran selalu genap sebelum downsample 2x2
+    pad_h = h % 2
+    pad_w = w % 2
+    if pad_h or pad_w:
+        bright = np.pad(bright, ((0, pad_h), (0, pad_w), (0, 0)), mode="edge")
+    low = 0.25 * (bright[0::2, 0::2] + bright[0::2, 1::2] + bright[1::2, 0::2] + bright[1::2, 1::2])
+
+    for _ in range(2):
+        low = _blur_1d_5tap(low, axis=1)
+        low = _blur_1d_5tap(low, axis=0)
+
+    glow = np.repeat(np.repeat(low, 2, axis=0), 2, axis=1)[:h, :w]
+
+    # 3-tap smoothing ringan untuk menghilangkan blok 2x2
+    pg = np.pad(glow, ((0, 0), (1, 1), (0, 0)), mode="edge")
+    glow = 0.25 * pg[:, :-2] + 0.5 * pg[:, 1:-1] + 0.25 * pg[:, 2:]
+    pg = np.pad(glow, ((1, 1), (0, 0), (0, 0)), mode="edge")
+    glow = 0.25 * pg[:-2] + 0.5 * pg[1:-1] + 0.25 * pg[2:]
+
+    return hdr_img + strength * glow
+
+
+def _colormap_inferno(t: np.ndarray) -> np.ndarray:
+    """Memetakan nilai skalar [0, 1] ke warna RGB (uint8) mirip palet Inferno."""
+    x = np.clip(t, 0.0, 1.0)
+    xp = np.array([0.0, 0.25, 0.5, 0.75, 1.0], dtype=np.float32)
+    r = np.interp(x, xp, [5.0, 87.0, 187.0, 249.0, 252.0])
+    g = np.interp(x, xp, [5.0, 15.0, 55.0, 142.0, 255.0])
+    b = np.interp(x, xp, [12.0, 109.0, 84.0, 9.0, 164.0])
+    return np.stack([r, g, b], axis=-1).astype(np.uint8)
 
 
 def tone_map_aces(hdr_rgb: np.ndarray) -> np.ndarray:
@@ -649,6 +720,10 @@ def render_scene_3d(
     use_lut_aa: bool = True,
     max_steps: int = 120,
     disk_spin_time: float = 0.0,
+    bloom: bool = True,
+    relativistic: bool = True,
+    use_hybrid_lut: bool = True,
+    view_mode: str = "shaded",
 ) -> Image.Image:
     """
     Merender scene 3D gravitational lensing secara hybrid:
@@ -675,6 +750,8 @@ def render_scene_3d(
 
     # Radius inti interaksi lokal (black hole + disk)
     r_core_esc = (r_out if show_disk else 2.5 * rs) + 0.5 * rs
+    if not use_hybrid_lut:
+        r_core_esc = max(r_core_esc, 100.0 * rs)
     planet_max_r = 0.0
     if planet is not None:
         p_cx, p_cy, p_cz = float(planet.center[0]), float(planet.center[1]), float(planet.center[2])
@@ -689,24 +766,30 @@ def render_scene_3d(
 
     # Status sinar: 0 = aktif, 1 = tertangkap horizon / hit planet, 2 = lolos ke skybox
     state = np.zeros(n_rays, dtype=np.uint8)
+    # Diagnostic ray fate: 0=horizon, 1=early_bypass, 2=curved_escape, 3=disk, 4=planet
+    fate = np.zeros(n_rays, dtype=np.uint8)
     final_dir = np.zeros((n_rays, 3), dtype=np.float32)
 
     # Uji dini (Step 0 — Bruneton O(1) fast-path):
     # Sinar di luar r_core_esc yang menjauh atau punya impact parameter besar langsung ke LUT,
     # kecuali bila sinar berpotensi melintas dekat bola planet 3D.
     r_init = np.linalg.norm(pos, axis=1)
-    rdotv_init = np.sum(pos * vel, axis=1)
-    h2_bypass_thresh = (r_core_esc * r_core_esc) / max(1.0 - rs / r_core_esc, 0.1)
-    early_esc = (r_init > r_core_esc) & ((rdotv_init > 0.0) | (h2 > h2_bypass_thresh))
-    if planet is not None and np.any(early_esc):
-        oc = cam_pos - planet.center
-        proj = np.maximum(-np.sum(oc[None, :] * local_dirs, axis=1), 0.0)
-        closest = oc[None, :] + proj[:, None] * local_dirs
-        perp2 = np.sum(closest * closest, axis=1)
-        early_esc &= perp2 > (p_rad + 2.5 * rs) ** 2
+    if use_hybrid_lut:
+        rdotv_init = np.sum(pos * vel, axis=1)
+        h2_bypass_thresh = (r_core_esc * r_core_esc) / max(1.0 - rs / r_core_esc, 0.1)
+        early_esc = (r_init > r_core_esc) & ((rdotv_init > 0.0) | (h2 > h2_bypass_thresh))
+        if planet is not None and np.any(early_esc):
+            oc = cam_pos - planet.center
+            proj = np.maximum(-np.sum(oc[None, :] * local_dirs, axis=1), 0.0)
+            closest = oc[None, :] + proj[:, None] * local_dirs
+            perp2 = np.sum(closest * closest, axis=1)
+            early_esc &= perp2 > (p_rad + 2.5 * rs) ** 2
 
-    if np.any(early_esc):
-        state[early_esc] = 2
+        if np.any(early_esc):
+            state[early_esc] = 2
+            fate[early_esc] = 1
+    else:
+        early_esc = np.zeros(n_rays, dtype=bool)
 
     # Ekstrak array 1D kontigu (Structure-of-Arrays) untuk sinar aktif
     active_idx = np.nonzero(~early_esc)[0].astype(np.int32)
@@ -819,10 +902,17 @@ def render_scene_3d(
                             )
                             d_dir = np.stack([vx_prev[d_idx], vy_prev[d_idx], vz_prev[d_idx]], axis=-1)
                             emission, opacity = shade_accretion_disk(
-                                d_pos, d_dir, rs, r_in, r_out, spin_time=disk_spin_time
+                                d_pos,
+                                d_dir,
+                                rs,
+                                r_in,
+                                r_out,
+                                spin_time=disk_spin_time,
+                                relativistic=relativistic,
                             )
                             accum_rgb[g_idx] += transmittance[g_idx, None] * emission
                             transmittance[g_idx] *= (1.0 - opacity)
+                            fate[g_idx] = 3
 
         # 3) Terapkan shading planet 3D (opaque -> hentikan sinar)
         if np.any(hit_planet_local):
@@ -831,10 +921,11 @@ def render_scene_3d(
                 [vx_prev[hit_planet_local], vy_prev[hit_planet_local], vz_prev[hit_planet_local]],
                 axis=-1,
             )
-            planet_rgb = shade_planet(p_hit_pos, p_dir, planet, rs)
+            planet_rgb = shade_planet(p_hit_pos, p_dir, planet, rs, relativistic=relativistic)
             accum_rgb[g_idx] += transmittance[g_idx, None] * planet_rgb
             transmittance[g_idx] = 0.0
             state[g_idx] = 1
+            fate[g_idx] = 4
 
         # 4) Uji tangkapan event horizon, opasitas penuh, atau lolos keluar bounding sphere
         rdotv_next = nx * vx + ny * vy + nz * vz
@@ -870,6 +961,7 @@ def render_scene_3d(
             vel[esc_g, 1] = vy[escaped_local]
             vel[esc_g, 2] = vz[escaped_local]
             state[esc_g] = 2
+            fate[esc_g] = np.where(fate[esc_g] == 0, 2, fate[esc_g])
 
         still_active = ~(hit_planet_local | captured_local | opaque_local | escaped_local)
         if np.all(still_active):
@@ -891,10 +983,14 @@ def render_scene_3d(
         vel[active_idx, 0] = vx
         vel[active_idx, 1] = vy
         vel[active_idx, 2] = vz
-        state[active_idx] = np.where(r_cur > 1.5 * rs, 2, 1)
+        rem_esc = r_cur > 1.5 * rs
+        state[active_idx] = np.where(rem_esc, 2, 1)
+        fate[active_idx] = np.where(rem_esc & (fate[active_idx] == 0), 2, fate[active_idx])
 
     # 5) Penyelesaian far-field O(1) dengan Bruneton DeflectionLUT untuk semua sinar yang lolos
     esc_mask = state == 2
+    beam_stretch = np.zeros(0, dtype=np.float32)
+    d_inf = np.zeros((0, 3), dtype=np.float32)
     if np.any(esc_mask):
         p_esc = pos[esc_mask]
         v_esc = vel[esc_mask]
@@ -910,20 +1006,23 @@ def render_scene_3d(
         v_local = v_rad + v_tan
         v_hat = v_local / np.maximum(np.linalg.norm(v_local, axis=1, keepdims=True), 1e-6)
 
-        cos_d = np.clip(np.sum(v_hat * r_hat, axis=1), -1.0, 1.0)
-        delta_esc = np.arccos(cos_d)
+        if use_hybrid_lut:
+            cos_d = np.clip(np.sum(v_hat * r_hat, axis=1), -1.0, 1.0)
+            delta_esc = np.arccos(cos_d)
 
-        # Vektor tangen di bidang orbital sinar
-        tang = v_hat - cos_d[:, None] * r_hat
-        tang_norm = np.linalg.norm(tang, axis=1, keepdims=True)
-        t_hat = np.where(tang_norm > 1e-6, tang / np.maximum(tang_norm, 1e-6), np.zeros_like(tang))
+            # Vektor tangen di bidang orbital sinar
+            tang = v_hat - cos_d[:, None] * r_hat
+            tang_norm = np.linalg.norm(tang, axis=1, keepdims=True)
+            t_hat = np.where(tang_norm > 1e-6, tang / np.maximum(tang_norm, 1e-6), np.zeros_like(tang))
 
-        # Lookup sisa sudut belok ke tak hingga dari LUT Bruneton
-        rem_defl = lookup_deflection_lut(lut, u_esc, delta_esc)
-        new_delta = delta_esc + rem_defl
+            # Lookup sisa sudut belok ke tak hingga dari LUT Bruneton
+            rem_defl = lookup_deflection_lut(lut, u_esc, delta_esc)
+            new_delta = delta_esc + rem_defl
 
-        d_inf = np.cos(new_delta)[:, None] * r_hat + np.sin(new_delta)[:, None] * t_hat
-        d_inf /= np.maximum(np.linalg.norm(d_inf, axis=1, keepdims=True), 1e-6)
+            d_inf = np.cos(new_delta)[:, None] * r_hat + np.sin(new_delta)[:, None] * t_hat
+            d_inf /= np.maximum(np.linalg.norm(d_inf, axis=1, keepdims=True), 1e-6)
+        else:
+            d_inf = v_hat
         final_dir[esc_mask] = d_inf
 
         # Divergensi arah layar (screen-space footprint) dengan masking tepi shadow/planet
@@ -941,10 +1040,43 @@ def render_scene_3d(
         base_pixel_angle = np.radians(fov_deg) / max(height, 1)
         beam_stretch = np.maximum(dx_norm, dy_norm).ravel()[esc_mask] / max(base_pixel_angle, 1e-5)
 
-        sky_rgb = sample_skybox_mipmapped(
-            skybox_mipmaps, d_inf, beam_stretch, use_mipmaps=use_lut_aa
-        )
-        accum_rgb[esc_mask] += transmittance[esc_mask, None] * sky_rgb
+        if view_mode == "shaded":
+            sky_rgb = sample_skybox_mipmapped(
+                skybox_mipmaps, d_inf, beam_stretch, use_mipmaps=use_lut_aa
+            )
+            accum_rgb[esc_mask] += transmittance[esc_mask, None] * sky_rgb
 
-    img_u8 = tone_map_aces(accum_rgb.reshape(height, width, 3))
+    if view_mode == "deflection":
+        diag = np.full((n_rays, 3), [10, 10, 15], dtype=np.uint8)
+        if np.any(esc_mask):
+            defl = np.arccos(np.clip(np.sum(local_dirs[esc_mask] * d_inf, axis=1), -1.0, 1.0))
+            diag[esc_mask] = _colormap_inferno(defl / np.pi)
+        diag[fate == 4] = [40, 170, 190]
+        return Image.fromarray(diag.reshape(height, width, 3), mode="RGB")
+
+    if view_mode == "lod":
+        diag = np.full((n_rays, 3), [15, 18, 26], dtype=np.uint8)
+        if np.any(esc_mask):
+            max_lod = max(len(skybox_mipmaps) - 1, 1)
+            lod_norm = np.clip(np.log2(np.maximum(1.0, beam_stretch)) / max_lod, 0.0, 1.0)
+            diag[esc_mask] = _colormap_inferno(lod_norm)
+        return Image.fromarray(diag.reshape(height, width, 3), mode="RGB")
+
+    if view_mode == "fate":
+        palette = np.array(
+            [
+                [12, 12, 18],    # 0: horizon
+                [25, 55, 115],   # 1: early_bypass
+                [70, 185, 225],  # 2: curved_escape
+                [245, 165, 50],  # 3: disk
+                [60, 200, 120],  # 4: planet
+            ],
+            dtype=np.uint8,
+        )
+        return Image.fromarray(palette[fate].reshape(height, width, 3), mode="RGB")
+
+    hdr_img = accum_rgb.reshape(height, width, 3)
+    if bloom:
+        hdr_img = apply_bloom(hdr_img)
+    img_u8 = tone_map_aces(hdr_img)
     return Image.fromarray(img_u8, mode="RGB")

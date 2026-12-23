@@ -9,6 +9,12 @@ There are two things to do here:
 1. Run the interactive
 2. Run the renderer
 
+Before running the code:
+1. Make a virtual environment by running python -m venv .venv
+2. Activate the virtual environment by running env\scripts\activate
+3. Download the requirements by running pip install -r requirements.txt
+
+
 # Running the interactive:
 to run the interactive, type "python impl.py" in the CLI. There are several things that you can do. 
 1. You could adjust the mass and the distance of the black hole. This can be done by adjusting the slider to the right. 

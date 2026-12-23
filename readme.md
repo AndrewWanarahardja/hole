@@ -1,35 +1,77 @@
-Hello there!
-This was made by Andrew, Davin, and Farrel for the purposes of an assignment
+# 3D Black Hole Gravitational Lensing Renderer
 
-This code is made to simulate the distortions caused by a black hole of a certain mass and distance from us, the observer. The scene behind is assumed to be infinitely far away. While it is meant to simulate a black hole, it doesn't use relativity, and only counts with the point mass lensing equation. The scenes behind has dimensions that was cropped manually
+Proyek ini adalah peningkatan (*upgrade*) dari simulasi *2D point-mass lensing* menjadi **3D Schwarzschild Gravitational Lensing Renderer** dengan objek 3D standar (*sphere planet*) dan *relativistic accretion disk*.
 
-It works by asking each pixel, where should the pixel get it's color from? we could do this with the help of the point mass lensing equation, which returns the actual angle where the object seen actually comes from. given that direction, it samples from a pixel in the background picture. To handle those that come from outside the picture, it was made to wrap around, so it's as if there are the same copies of the image above, below, and to the sides of the visible picture.
+## Inspirasi Paper
+1. **Eric Bruneton (2020)** — *Real-time High-Quality Rendering of Non-Rotating Black Holes* ([arXiv:2010.08735](https://arxiv.org/abs/2010.08735))
+   - **Precomputed 2D Deflection LUT** (`build_deflection_lut`, `lookup_deflection_lut`): invarian skala terhadap $u = r_s / r$ dan sudut $\delta$, menyelesaikan pembelokan sinar *far-field* dalam $O(1)$.
+   - **Mipmap Skybox Prefiltering** (`build_skybox_mipmaps`, `sample_skybox_mipmapped`): mengurangi *aliasing/shimmering* di sekitar *photon sphere*.
+   - **Relativistic Accretion Disk** (`shade_accretion_disk`, `blackbody_to_rgb`, `apply_bloom`, `tone_map_aces`): profil suhu radial, *gravitational redshift*, *Doppler beaming*, konversi *blackbody-to-RGB*, HDR bloom, dan ACES *tone mapping*.
+2. **Eduard Gröller (1995)** — *Nonlinear Ray Tracing: Visualizing Strange Worlds* (*The Visual Computer*, Vol. 11)
+   - **Integrasi Numerik Sinar Melengkung 3D (SoA Velocity Verlet):** melacak geodesik foton Schwarzschild 3D dengan *adaptive step size* (1 evaluasi percepatan per langkah) serta *early bypass* untuk sinar *far-field*.
+   - **Piecewise-Linear Curved Ray Intersection** (`intersect_segment_sphere`, `intersect_segment_disk`): menguji tabrakan segmen sinar melengkung terhadap **3D sphere planet** dan piringan akresi, menghasilkan *primary image* sekaligus *secondary lensed image* (cincin/busur Einstein).
 
-There are two things to do here:
-1. Run the interactive
-2. Run the renderer
+## Struktur File
+- `lensing3d.py` — Mesin fisika & rendering 3D (*LUT*, *mipmaps*, SoA Velocity Verlet, interseksi planet 3D & disk, shading fisik, *HDR bloom*, *diagnostic views*, *tone mapping*).
+- `impl.py` — Aplikasi interaktif berbasis Pygame (orbit kamera 3D, zoom, slider, toggle fitur, mode diagnostik, animasi, dan preset kamera).
+- `parse.py` — CLI renderer untuk menghasilkan gambar 3D, mode diagnostik, atau animasi GIF secara *reproducible*.
+- `benchmark.py` — Skrip evaluasi kuantitatif & ablasi otomatis (menyimpan gambar perbandingan ke `eval_outputs/` dan mencetak tabel Markdown).
+- `FUNCTIONS.md` — Dokumentasi mendetail struktur data dan fungsi di seluruh proyek.
 
-Before running the code:
-1. Make a virtual environment by running python -m venv .venv
-2. Activate the virtual environment by running env\scripts\activate
-3. Download the requirements by running pip install -r requirements.txt
+## Instalasi
+```bash
+pip install -r requirements.txt
+```
 
+## Menjalankan Aplikasi Interaktif
+```bash
+python impl.py
+```
+Kontrol:
+- **Mouse:**
+  - **Klik & Geser (Drag) di viewport:** Orbit kamera 3D mengelilingi black hole.
+  - **Scroll Mouse:** Zoom jarak kamera mendekat/menjauh dari black hole.
+- **Slider Panel Kanan:**
+  - **`Radius Rs (Mass)`:** Mengatur radius Schwarzschild (sebanding dengan massa black hole dan ukuran bayangan *event horizon*).
+  - **`Cam Distance`:** Mengatur jarak kamera dari pusat black hole.
+  - **`Planet Orbit (deg)`:** Menggerakkan posisi planet 3D mengelilingi black hole (coba geser ke sekitar `170°–185°` untuk melihat planet teregang menjadi cincin/busur Einstein di belakang black hole).
+- **Tombol Panel Kanan:**
+  - **`Sky`:** Mengganti tekstur latar belakang (*skybox* *equirectangular*).
+  - **`Accretion Disk`:** Menyalakan/mematikan piringan akresi di sekitar black hole.
+  - **`3D Planet`:** Menyalakan/mematikan objek planet 3D yang mengorbit black hole.
+  - **`Bruneton LUT AA`:** Menyalakan/mematikan *mipmap anti-aliasing* untuk mengurangi *shimmering* di dekat *photon sphere*.
+  - **`HDR Bloom`:** Menyalakan/mematikan efek pendar cahaya (*glow*) pada area terang piringan akresi sebelum ACES *tone mapping*.
+  - **`Relativistic`:** Menyalakan/mematikan efek *Doppler beaming* & *gravitational redshift* (sisi piringan yang mendekat tampak terang kebiruan, yang menjauh redup kemerahan).
+  - **`View`:** Mengganti mode tampilan antara `shaded` (render normal), `deflection` (peta sudut belok cahaya), `lod` (peta level mipmap/pelebaran berkas), dan `fate` (status akhir sinar: *horizon*, *early bypass*, *curved escape*, *disk*, *planet*).
+  - **`Animate: Play/Pause`:** Memutar atau menjeda animasi rotasi piringan akresi dan orbit planet secara otomatis.
+  - **`P1` / `P2` / `P3`:** Preset sudut kamera cepat — `P1` (*Gargantua*, sudut miring sinematik), `P2` (*Ring*, planet tepat di belakang black hole membentuk cincin Einstein), dan `P3` (*Top*, tampak atas).
+- **Shortcut Keyboard:**
+  - **`Space`:** Play/Pause animasi.
+  - **`V`:** Ganti mode tampilan (`shaded` → `deflection` → `lod` → `fate`).
+  - **`1` / `2` / `3`:** Pindah ke preset kamera `P1`, `P2`, atau `P3`.
 
-# Running the interactive:
-to run the interactive, type "python impl.py" in the CLI. There are several things that you can do. 
-1. You could adjust the mass and the distance of the black hole. This can be done by adjusting the slider to the right. 
-2. You could change the scene. By default, there are two: starfield_loop_2.jpg and porygon.jpg. This can be done by clicking the next button. You could also add another scene by putting the image in the root folder and adding it to the backgrounds list in line 156 of impl.py. However, do make sure that the dimensions are 740x413 as the current implementation does not have the function to adjust the size of the image.
-3. You could change the location of the black hole by clicking and dragging the black hole.
+## Menjalankan CLI Renderer
+```bash
+# Render default 3D (black hole + accretion disk + 3D sphere planet + HDR bloom)
+python parse.py --bg starfield_loop_2.jpg --out render_3d.png
 
-# Running the renderer
-This is a renderer meant to make images that will be reproducible.
-an valid example to run this would be "python render.py --bg starfield_loop_2.jpg". This would create an image with all the parameters at default value, showing a black hole. There are several arguments that can be adjusted.
-1. --bg. the parameter for the background image used. Mandatory.
-2. --mass. Needs 1 value after it, representing the mass of the black hole, in terms of solar masses. Only accepts numbers from 1e6 to 1e12
-3. --distance. Needs 1 value after it, representing the distnace of the black hole, in terms of light years. Only accepts values from 1e-1 to 1e4
-4. --pos. Needs 2 values after it. representing the position of the blackhole on screen. in (x, y) format in pixels
-5. --out. the output filename.
+# Mode visualisasi diagnostik (shaded | deflection | lod | fate)
+python parse.py --bg starfield_loop_2.jpg --view deflection --out diag_deflection.png
 
+# Render tanpa bloom / tanpa efek relativistik / tanpa early bypass (pure numerical)
+python parse.py --bg starfield_loop_2.jpg --no-bloom --no-relativistic --no-bypass --out ref_full.png
 
+# Animasi GIF planet melintas di belakang black hole sambil disk berputar
+python parse.py --bg starfield_loop_2.jpg --planet-angle 180 --pitch 3 --width 480 --height 270 --animate 36 --fps 15 --out orbit.gif
+```
 
-
+## Reproduksi Hasil Evaluasi & Benchmark
+```bash
+python benchmark.py
+```
+Menghasilkan tabel performa/PSNR di terminal serta gambar perbandingan di `eval_outputs/`:
+- `cmp_hybrid_vs_full.png` — Hybrid (Early Bypass + LUT) vs Pure Numerical Integration + peta galat 8×.
+- `cmp_aa.png` — Bruneton Mipmap AA ON vs OFF beserta *zoom crop* di dekat *photon sphere*.
+- `cmp_relativistic.png` — Efek relativistik (Doppler beaming & redshift) ON vs OFF.
+- `cmp_bloom.png` — HDR Bloom ON vs OFF.
+- `diagnostic_modes.png` — Grid 2×2 mode visualisasi (`shaded`, `deflection`, `lod`, `fate`).

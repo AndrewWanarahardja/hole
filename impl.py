@@ -1,290 +1,338 @@
+"""
+Interactive 3D Black Hole Gravitational Lensing Viewer (Pygame)
+===============================================================
+Kontrol:
+  - Klik & geser di viewport : Orbit kamera 3D mengelilingi black hole
+  - Scroll mouse             : Zoom jarak kamera
+  - Panel kanan              : Slider Rs (Massa), Jarak Kamera, Sudut Orbit Planet,
+                               serta tombol ganti skybox & toggle Disk / Planet / LUT AA.
+"""
 
+import time
 import numpy as np
 from PIL import Image
-import pygame 
+import pygame
 
-def render_lensing(
-    background,
-    black_hole_position,
-    einstein_radius,
-    shadow_radius
-):
-    # Convert image into a NumPy array
-    image = np.array(background).astype(np.float32)
+from lensing3d import (
+    build_deflection_lut,
+    build_skybox_mipmaps,
+    orbital_camera_position,
+    planet_from_orbit,
+    render_scene_3d,
+)
 
-    height, width, channels = image.shape
 
-    # Black hole position
-    cx, cy = black_hole_position
+def convert_to_surface(image: Image.Image, target_size: tuple[int, int] | None = None) -> pygame.Surface:
+    """Mengonversi PIL Image RGB menjadi Pygame Surface, opsional di-scale dengan smoothscale."""
+    surf = pygame.image.frombytes(image.tobytes(), image.size, image.mode)
+    if target_size is not None and image.size != target_size:
+        surf = pygame.transform.smoothscale(surf, target_size)
+    return surf
 
-    # Generate coordinates for every output pixel
-    y, x = np.mgrid[0:height, 0:width]
 
-    # Displacement from the black hole
-    dx = x - cx
-    dy = y - cy
+def draw_slider(
+    screen: pygame.Surface,
+    font: pygame.font.Font,
+    x: int,
+    y: int,
+    slider_width: int,
+    label: str,
+    value: float,
+    min_value: float,
+    max_value: float,
+    fmt: str = ".2f",
+) -> None:
+    """Menggambar slider linier beserta label nilai saat ini pada panel kontrol."""
+    text = font.render(f"{label}: {format(value, fmt)}", True, (235, 240, 250))
+    screen.blit(text, (x, y - 26))
 
-    # Squared distance from the black hole
-    r2 = dx**2 + dy**2
+    pygame.draw.line(screen, (110, 120, 140), (x, y), (x + slider_width, y), 4)
 
-    # Calculate the source coordinates using the lens equation
-    strength = einstein_radius**2
+    ratio = np.clip((value - min_value) / max(max_value - min_value, 1e-6), 0.0, 1.0)
+    handle_x = int(x + ratio * slider_width)
+    pygame.draw.line(screen, (95, 175, 255), (x, y), (handle_x, y), 4)
+    pygame.draw.circle(screen, (130, 200, 255), (handle_x, y), 8)
 
-    source_x = x - strength * dx / (r2 + 1e-8)
-    source_y = y - strength * dy / (r2 + 1e-8)
 
-    # Keep sampling coordinates inside the background image
-    source_x = np.mod(source_x,width)
-    source_y = np.mod(source_y, height)
+def slider_value_linear(
+    mouse_x: int, x: int, slider_width: int, min_value: float, max_value: float
+) -> float:
+    """Mengonversi posisi kursor X menjadi nilai slider linier di rentang [min_value, max_value]."""
+    ratio = float(np.clip((mouse_x - x) / max(slider_width, 1), 0.0, 1.0))
+    return min_value + ratio * (max_value - min_value)
 
-    x0 = np.floor(source_x).astype(int)
-    y0 = np.floor(source_y).astype(int)
 
-    x1 = (x0 + 1) % width
-    y1 = (y0 + 1) % height
+def draw_button(
+    screen: pygame.Surface,
+    font: pygame.font.Font,
+    rect: pygame.Rect,
+    text: str,
+    active: bool = False,
+) -> None:
+    """Menggambar tombol interaktif dengan highlight warna bila berstatus aktif."""
+    bg = (55, 105, 155) if active else (55, 62, 78)
+    border = (140, 200, 255) if active else (150, 160, 180)
+    pygame.draw.rect(screen, bg, rect, border_radius=5)
+    pygame.draw.rect(screen, border, rect, 2, border_radius=5)
 
-    wx = (source_x - x0)[..., np.newaxis]
-    wy = (source_y - y0)[..., np.newaxis]
+    label = font.render(text, True, (245, 248, 255))
+    screen.blit(label, label.get_rect(center=rect.center))
 
-    top = image[y0, x0] * (1 - wx) + image[y0, x1] * wx
-    bottom = image[y1, x0] * (1 - wx) + image[y1, x1] * wx
 
-    result = top * (1 - wy) + bottom * wy
+def main() -> None:
+    """Entry point aplikasi interaktif 3D Black Hole Gravitational Lensing."""
+    # Dimensi viewport 3D dan resolusi preview cepat saat drag / animasi
+    view_w, view_h = 720, 480
+    preview_w, preview_h = 200, 134
+    panel_width = 260
 
-    # Apply the black hole shadow
-    shadow = r2 < shadow_radius**2
-    result[shadow] = 0
-    # ring = abs(r2 - einstein_radius**2) < 400
-    # result[ring] = 255
-
-    return Image.fromarray(
-        np.clip(result, 0, 255).astype(np.uint8)
-    )
-
-def calculate_radii(mass_solar, distance_ly, image_width, fov_degrees):
-    G = 6.67430e-11
-    c = 299792458
-    ly = 9.461e15
-
-    solar_mass = 1.98847e30
-
-    # Convert mass to kilograms, light years to meters
-    distance = ly * distance_ly
-    mass = mass_solar * solar_mass
-
-    # Calculate camera focal length in pixels
-    fov = np.radians(fov_degrees)
-    focal_length = image_width / (2 * np.tan(fov / 2))
-
-    # Calculate angular radii
-    einstein_angle = np.sqrt(
-        (4 * G * mass) / (c**2 * distance)
-    )
-
-    shadow_angle = (
-        3 * np.sqrt(3) * G * mass
-    ) / (c**2 * distance)
-
-    # Convert angular radii to pixels
-    einstein_radius = focal_length * einstein_angle
-    shadow_radius = focal_length * shadow_angle
-
-    return einstein_radius, shadow_radius
-
-def convert_to_surface(image):
-    return pygame.image.frombytes(
-        image.tobytes(),
-        image.size,
-        image.mode
-    )
-
-# ----------------------------------
-# Main program
-# ----------------------------------
-
-def draw_slider(screen, x, y, slider_width, label, value, min_value, max_value):
-    font = pygame.font.SysFont(None, 24)
-
-    # Slider label
-    text = font.render(f"{label}: {value:.2e}", True, (255, 255, 255))
-    screen.blit(text, (x, y - 30))
-
-    # Slider track
-    pygame.draw.line(
-        screen, (150, 150, 150),
-        (x, y), (x + slider_width, y), 4
-    )
-
-    # Convert value to slider position using logarithmic scaling
-    ratio = (
-        np.log10(value) - np.log10(min_value)
-    ) / (
-        np.log10(max_value) - np.log10(min_value)
-    )
-
-    handle_x = x + ratio * slider_width
-
-    pygame.draw.circle(
-        screen, (100, 180, 255),
-        (int(handle_x), y), 9
-    )
-    
-def slider_value(mouse_x, x, slider_width, min_value, max_value):
-    ratio = (mouse_x - x) / slider_width
-    ratio = np.clip(ratio, 0, 1)
-
-    log_value = (
-        np.log10(min_value)
-        + ratio * (np.log10(max_value) - np.log10(min_value))
-    )
-
-    return 10 ** log_value
-
-def draw_button(screen, rect, text):
-    pygame.draw.rect(screen, (65, 75, 95), rect)
-    pygame.draw.rect(screen, (180, 190, 210), rect, 2)
-
-    font = pygame.font.SysFont(None, 24)
-    label = font.render(text, True, (255, 255, 255))
-
-    screen.blit(
-        label,
-        label.get_rect(center=rect.center)
-    )
-
-def main():
     backgrounds = ["starfield_loop_2.jpg", "porygon.jpg"]
-    bg_images = []
-    for image_path in backgrounds:
-        image = Image.open(image_path).convert("RGB")
-        bg_images.append(image)
+    sky_mipmaps: list[list[np.ndarray] | None] = [None] * len(backgrounds)
+    bg_index = 0
+    sky_mipmaps[bg_index] = build_skybox_mipmaps(Image.open(backgrounds[bg_index]))
 
-    background_index = 0
-    background = bg_images[background_index]
-    width, height = background.size
+    # Prekomputasi LUT pembelokan Bruneton sekali saja saat startup
+    print("Precomputing Schwarzschild deflection LUT...")
+    t0 = time.perf_counter()
+    lut = build_deflection_lut(u_steps=64, angle_steps=192)
+    print(f"LUT ready in {(time.perf_counter() - t0) * 1000:.1f} ms")
 
-
-    # Initialize pygame
     pygame.init()
+    screen = pygame.display.set_mode((view_w + panel_width, view_h))
+    pygame.display.set_caption("3D Black Hole Gravitational Lensing (Bruneton + Groller)")
+    font = pygame.font.SysFont(None, 22)
+    small_font = pygame.font.SysFont(None, 18)
 
-    # Create window
-    panel_width = 250
-    screen = pygame.display.set_mode((width + panel_width, height))
-    pygame.display.set_caption("Black Hole Gravitational Lensing")
+    # Parameter scene 3D
+    rs = 1.0
+    min_rs, max_rs = 0.4, 2.2
 
-    # Slider values
-    mass_solar = 1e11
-    min_mass = 1e6
-    max_mass = 1e12
+    cam_dist = 15.0
+    min_dist, max_dist = 7.5, 30.0
+    cam_yaw = 0.0
+    cam_pitch = 14.0
 
-    distance = 1e1
-    min_distance = 1e-1
-    max_distance = 1e4
+    planet_orbit = 158.0
+    min_orbit, max_orbit = 0.0, 360.0
+
+    show_disk = True
+    show_planet = True
+    use_lut_aa = True
+    bloom = True
+    relativistic = True
+    animating = False
+    disk_spin = 0.0
+    view_modes = ["shaded", "deflection", "lod", "fate"]
+    view_idx = 0
+
+    presets = [
+        ("P1: Gargantua", 14.5, 0.0, 12.0, 158.0),
+        ("P2: Ring", 15.0, 0.0, 2.0, 180.0),
+        ("P3: Top", 18.0, 0.0, 72.0, 140.0),
+    ]
+
+    # Layout panel kontrol kanan
+    sx = view_w + 25
+    sw = panel_width - 50
+    slider_y_rs = 42
+    slider_y_dist = 92
+    slider_y_planet = 142
+
+    bh = 28
+    gap = 6
+    by = 170
+    btn_next = pygame.Rect(sx, by + (bh + gap) * 0, sw, bh)
+    btn_disk = pygame.Rect(sx, by + (bh + gap) * 1, sw, bh)
+    btn_planet = pygame.Rect(sx, by + (bh + gap) * 2, sw, bh)
+    btn_aa = pygame.Rect(sx, by + (bh + gap) * 3, sw, bh)
+    btn_bloom = pygame.Rect(sx, by + (bh + gap) * 4, sw, bh)
+    btn_rel = pygame.Rect(sx, by + (bh + gap) * 5, sw, bh)
+    btn_view = pygame.Rect(sx, by + (bh + gap) * 6, sw, bh)
+    btn_anim = pygame.Rect(sx, by + (bh + gap) * 7, sw, bh)
+
+    pw = (sw - 8) // 3
+    preset_y = by + (bh + gap) * 8 + 2
+    btn_p1 = pygame.Rect(sx, preset_y, pw, 26)
+    btn_p2 = pygame.Rect(sx + pw + 4, preset_y, pw, 26)
+    btn_p3 = pygame.Rect(sx + (pw + 4) * 2, preset_y, sw - (pw + 4) * 2, 26)
+    preset_btns = [btn_p1, btn_p2, btn_p3]
 
     active_slider = None
+    orbiting = False
+    last_mouse = (0, 0)
+    needs_render = True
+    render_preview = False
+    last_render_ms = 0.0
+    surface = pygame.Surface((view_w, view_h))
 
-    # Initial black hole position
-    black_hole_position = (width // 2, height // 2)
-
-    # Initial rendering
-    einstein_radius, shadow_radius = calculate_radii(
-        mass_solar=1e11,
-        distance_ly=1e1,
-        image_width=width,
-        fov_degrees=60
-    )
-
-    result = render_lensing(
-        background,
-        black_hole_position,
-        einstein_radius,
-        shadow_radius
-    )
-
-    surface = convert_to_surface(result)
-
-
-
-    # Main loop
-    running = True
-    dragging = False
-    needs_update = False
     clock = pygame.time.Clock()
+    running = True
 
     while running:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 running = False
 
+            elif event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_SPACE:
+                    animating = not animating
+                    needs_render, render_preview = True, animating
+                elif event.key == pygame.K_v:
+                    view_idx = (view_idx + 1) % len(view_modes)
+                    needs_render, render_preview = True, animating
+                elif event.key in (pygame.K_1, pygame.K_2, pygame.K_3):
+                    p_idx = event.key - pygame.K_1
+                    _, cam_dist, cam_yaw, cam_pitch, planet_orbit = presets[p_idx]
+                    needs_render, render_preview = True, animating
+
             elif event.type == pygame.MOUSEBUTTONDOWN:
+                mx, my = event.pos
                 if event.button == 1:
-                    mx, my = event.pos
+                    if sx <= mx <= sx + sw and abs(my - slider_y_rs) <= 15:
+                        active_slider = "rs"
+                        rs = slider_value_linear(mx, sx, sw, min_rs, max_rs)
+                        needs_render, render_preview = True, True
+                    elif sx <= mx <= sx + sw and abs(my - slider_y_dist) <= 15:
+                        active_slider = "dist"
+                        cam_dist = slider_value_linear(mx, sx, sw, min_dist, max_dist)
+                        needs_render, render_preview = True, True
+                    elif sx <= mx <= sx + sw and abs(my - slider_y_planet) <= 15:
+                        active_slider = "planet"
+                        planet_orbit = slider_value_linear(mx, sx, sw, min_orbit, max_orbit)
+                        needs_render, render_preview = True, True
+                    elif btn_next.collidepoint(mx, my):
+                        bg_index = (bg_index + 1) % len(backgrounds)
+                        if sky_mipmaps[bg_index] is None:
+                            sky_mipmaps[bg_index] = build_skybox_mipmaps(Image.open(backgrounds[bg_index]))
+                        needs_render, render_preview = True, False
+                    elif btn_disk.collidepoint(mx, my):
+                        show_disk = not show_disk
+                        needs_render, render_preview = True, False
+                    elif btn_planet.collidepoint(mx, my):
+                        show_planet = not show_planet
+                        needs_render, render_preview = True, False
+                    elif btn_aa.collidepoint(mx, my):
+                        use_lut_aa = not use_lut_aa
+                        needs_render, render_preview = True, False
+                    elif btn_bloom.collidepoint(mx, my):
+                        bloom = not bloom
+                        needs_render, render_preview = True, False
+                    elif btn_rel.collidepoint(mx, my):
+                        relativistic = not relativistic
+                        needs_render, render_preview = True, False
+                    elif btn_view.collidepoint(mx, my):
+                        view_idx = (view_idx + 1) % len(view_modes)
+                        needs_render, render_preview = True, False
+                    elif btn_anim.collidepoint(mx, my):
+                        animating = not animating
+                        needs_render, render_preview = True, animating
+                    elif btn_p1.collidepoint(mx, my):
+                        _, cam_dist, cam_yaw, cam_pitch, planet_orbit = presets[0]
+                        needs_render, render_preview = True, animating
+                    elif btn_p2.collidepoint(mx, my):
+                        _, cam_dist, cam_yaw, cam_pitch, planet_orbit = presets[1]
+                        needs_render, render_preview = True, animating
+                    elif btn_p3.collidepoint(mx, my):
+                        _, cam_dist, cam_yaw, cam_pitch, planet_orbit = presets[2]
+                        needs_render, render_preview = True, animating
+                    elif mx < view_w:
+                        orbiting = True
+                        last_mouse = (mx, my)
 
-                    if 85 <= my <= 115 and width + 30 <= mx <= width + 210:
-                        active_slider = "mass"
-
-                    elif 185 <= my <= 215 and width + 30 <= mx <= width + 210:
-                        active_slider = "distance"
-
-                    else:
-                        dragging = True
-
-                    if next_rect.collidepoint(mx, my):
-                        background_index = (
-                            background_index + 1
-                        ) % len(backgrounds)
-
-                        background = bg_images[background_index]
-                        needs_update = True
+            elif event.type == pygame.MOUSEWHEEL:
+                cam_dist = float(np.clip(cam_dist - event.y * 1.2, min_dist, max_dist))
+                needs_render, render_preview = True, False
 
             elif event.type == pygame.MOUSEBUTTONUP:
-                if event.button == 1:
-                    dragging = False
+                if event.button == 1 and (active_slider is not None or orbiting):
                     active_slider = None
+                    orbiting = False
+                    # Render ulang full-resolution saat pengguna melepas drag/slider
+                    needs_render, render_preview = True, False
 
             elif event.type == pygame.MOUSEMOTION:
                 mx, my = event.pos
+                if active_slider == "rs":
+                    rs = slider_value_linear(mx, sx, sw, min_rs, max_rs)
+                    needs_render, render_preview = True, True
+                elif active_slider == "dist":
+                    cam_dist = slider_value_linear(mx, sx, sw, min_dist, max_dist)
+                    needs_render, render_preview = True, True
+                elif active_slider == "planet":
+                    planet_orbit = slider_value_linear(mx, sx, sw, min_orbit, max_orbit)
+                    needs_render, render_preview = True, True
+                elif orbiting:
+                    dx = mx - last_mouse[0]
+                    dy = my - last_mouse[1]
+                    last_mouse = (mx, my)
+                    cam_yaw = (cam_yaw - dx * 0.45) % 360.0
+                    cam_pitch = float(np.clip(cam_pitch + dy * 0.35, -80.0, 80.0))
+                    needs_render, render_preview = True, True
 
-                if active_slider == "mass":
-                    mass_solar = slider_value(
-                        mx, width + 30, 180, min_mass, max_mass
-                    )
-                    needs_update = True
+        if animating:
+            disk_spin += 0.14
+            planet_orbit = (planet_orbit + 1.8) % 360.0
+            needs_render = True
+            render_preview = True
 
-                elif active_slider == "distance":
-                    distance = slider_value(
-                        mx, width + 30, 180, min_distance, max_distance
-                    )
-                    needs_update = True
+        if needs_render:
+            rw, rh = (preview_w, preview_h) if render_preview else (view_w, view_h)
+            steps = 80 if render_preview else 125
+            cam_pos = orbital_camera_position(cam_dist, cam_yaw, cam_pitch)
+            planet = planet_from_orbit(planet_orbit) if show_planet else None
 
-                elif dragging and mx < width and my < height:
-                    black_hole_position = event.pos
-                    needs_update = True
+            t_start = time.perf_counter()
+            img = render_scene_3d(
+                skybox_mipmaps=sky_mipmaps[bg_index],
+                lut=lut,
+                width=rw,
+                height=rh,
+                cam_pos=cam_pos,
+                fov_deg=52.0,
+                rs=rs,
+                planet=planet,
+                show_disk=show_disk,
+                use_lut_aa=use_lut_aa,
+                max_steps=steps,
+                disk_spin_time=disk_spin,
+                bloom=bloom,
+                relativistic=relativistic,
+                view_mode=view_modes[view_idx],
+            )
+            last_render_ms = (time.perf_counter() - t_start) * 1000.0
+            surface = convert_to_surface(img, target_size=(view_w, view_h))
+            needs_render = False
 
-        if needs_update == True:
-            einstein_radius, shadow_radius = calculate_radii(mass_solar, distance, width, 60)
-            result = render_lensing(background, black_hole_position, einstein_radius, shadow_radius)
-            surface = convert_to_surface(result)
-            needs_update = False
-
+        # Gambar viewport dan panel UI
         screen.blit(surface, (0, 0))
-        screen.fill((20, 20, 30), (width, 0, panel_width, height))
+        screen.fill((20, 24, 34), (view_w, 0, panel_width, view_h))
 
-        draw_slider(
-            screen, width + 30, 100, 180,
-            "Mass (kg)", mass_solar, min_mass, max_mass
+        draw_slider(screen, font, sx, slider_y_rs, sw, "Radius Rs (Mass)", rs, min_rs, max_rs, ".2f")
+        draw_slider(screen, font, sx, slider_y_dist, sw, "Cam Distance", cam_dist, min_dist, max_dist, ".1f")
+        draw_slider(screen, font, sx, slider_y_planet, sw, "Planet Orbit (deg)", planet_orbit, min_orbit, max_orbit, ".0f")
+
+        draw_button(screen, small_font, btn_next, f"Sky: {backgrounds[bg_index][:14]}", active=False)
+        draw_button(screen, small_font, btn_disk, f"Accretion Disk: {'ON' if show_disk else 'OFF'}", active=show_disk)
+        draw_button(screen, small_font, btn_planet, f"3D Planet: {'ON' if show_planet else 'OFF'}", active=show_planet)
+        draw_button(screen, small_font, btn_aa, f"Bruneton LUT AA: {'ON' if use_lut_aa else 'OFF'}", active=use_lut_aa)
+        draw_button(screen, small_font, btn_bloom, f"HDR Bloom: {'ON' if bloom else 'OFF'}", active=bloom)
+        draw_button(screen, small_font, btn_rel, f"Relativistic: {'ON' if relativistic else 'OFF'}", active=relativistic)
+        draw_button(screen, small_font, btn_view, f"View: {view_modes[view_idx]}", active=(view_idx != 0))
+        draw_button(screen, small_font, btn_anim, f"Animate: {'Pause' if animating else 'Play'}", active=animating)
+
+        for btn, label in zip(preset_btns, ["P1", "P2", "P3"]):
+            draw_button(screen, small_font, btn, label, active=False)
+
+        info = small_font.render(
+            f"{last_render_ms:.0f} ms | Drag: Orbit | Space: Anim | V: View | 1-3: Presets",
+            True,
+            (170, 185, 205),
         )
-
-        draw_slider(
-            screen, width + 30, 200, 180,
-            "Distance (ly)", distance, min_distance, max_distance
-        )
-
-        next_rect = pygame.Rect(width + 30, 300, 85, 35)
-        draw_button(screen, next_rect, "Next")
+        screen.blit(info, (10, view_h - 24))
 
         pygame.display.flip()
         clock.tick(60)
+
     pygame.quit()
 
 if __name__ == "__main__":

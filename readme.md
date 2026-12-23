@@ -1,4 +1,6 @@
 # 3D Black Hole Gravitational Lensing Renderer
+Hello there!
+This was made by Andrew, Davin, and Farrell for the purposes of the final project assignment.
 
 Proyek ini adalah peningkatan (*upgrade*) dari simulasi *2D point-mass lensing* menjadi **3D Schwarzschild Gravitational Lensing Renderer** dengan objek 3D standar (*sphere planet*) dan *relativistic accretion disk*.
 

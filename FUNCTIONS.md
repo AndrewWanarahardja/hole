@@ -11,17 +11,17 @@ Dokumen ini menjelaskan secara mendetail setiap struktur data dan fungsi pada pr
 
 Implementasi menggabungkan dua gagasan utama:
 1. **Eric Bruneton (2020)** — *Real-time High-Quality Rendering of Non-Rotating Black Holes*: *precomputed scale-invariant LUT*, *mipmap skybox prefiltering*, serta *accretion disk* dengan efek relativistik (*gravitational redshift*, *Doppler beaming*, *blackbody-to-RGB*, dan ACES *tone mapping*).
-2. **Eduard Gröller (1995)** — *Nonlinear Ray Tracing: Visualizing Strange Worlds*: integrasi sinar melengkung 3D via RK4 adaptif dan uji interseksi segmen *piecewise-linear* terhadap objek 3D (*sphere planet* dan *equatorial disk*).
+2. **Eduard Gröller (1995)** — *Nonlinear Ray Tracing: Visualizing Strange Worlds*: integrasi sinar melengkung 3D via *Velocity Verlet SoA* adaptif dan uji interseksi segmen *piecewise-linear* terhadap objek 3D (*sphere planet* dan *equatorial disk*).
 
 ```mermaid
 flowchart TD
-    A["generate_camera_rays()<br/>Koreksi metrik pengamat statis"] --> B{"Early Bypass (Step 0)<br/>h^2 > R_esc^2 / (1 - rs/R_esc)?"}
+    A["generate_camera_rays()<br/>Koreksi metrik pengamat statis"] --> B{"Early Bypass (Step 0)<br/>Di luar r_core_esc & jauh dari planet?"}
     B -- Ya --> F["lookup_deflection_lut()<br/>Sisa pembelokan O(1) (Bruneton)"]
-    B -- Tidak --> C["rk4_step() + geodesic_acceleration()<br/>Integrasi sinar melengkung 3D (Gröller)"]
-    C --> D["intersect_segment_sphere() & intersect_segment_disk()<br/>Uji tabrakan planet 3D & piringan akresi"]
+    B -- Tidak --> C["SoA Velocity Verlet (Kick-Drift-Kick)<br/>Integrasi sinar melengkung 3D"]
+    C --> D["Uji interseksi planet 3D & piringan akresi<br/>(dengan bounding check)"]
     D --> E{"Status sinar?"}
     E -- "Hit Planet / Horizon" --> H["Akumulasi warna HDR<br/>(shade_planet / hitam)"]
-    E -- "Lolos r > R_escape" --> F
+    E -- "Lolos keluar" --> F
     E -- "Masih aktif" --> C
     F --> G["sample_skybox_mipmapped()<br/>Trilinear mipmap anti-aliasing"]
     G --> H
@@ -39,7 +39,6 @@ Menyimpan tabel prekomputasi 2D pembelokan cahaya Schwarzschild yang bersifat *s
 - `u_min`, `u_max`: batas rentang $u = r_s / r$.
 - `u_steps`, `angle_steps`: resolusi grid tabel (`64 × 192`).
 - `deflection`: array 2D sudut belok sisa ke tak hingga $\Delta\varphi$ (radian).
-- `jacobian`: array 2D turunan $|\partial \Delta\varphi / \partial \delta|$ untuk mengestimasi pelebaran berkas sinar (*beam stretching*).
 
 #### `Planet3D`
 Representasi objek 3D standar berbentuk bola (*sphere planet*):
@@ -80,10 +79,10 @@ Representasi objek 3D standar berbentuk bola (*sphere planet*):
   - `image` (`PIL.Image.Image`): gambar latar belakang input.
   - `max_levels` (`int`): jumlah maksimum level mipmap (tiap level mengecil 2× lebar & tinggi).
 * **Return:** `list[np.ndarray]` berisi array `(H_k, W_k, 3)` bertipe `float32` dalam rentang `[0, 1]`.
-* **Detail Implementasi:** Mengonversi sRGB ke Linear RGB (`(arr / 255.0) ** 2.2`) sebelum melakukan *downsampling* bilinear, agar *filtering* dan *tone mapping* tidak menggelapkan bintang secara tidak alami.
+* **Detail Implementasi:** Menggunakan tabel lookup `_SRGB_TO_LINEAR` (256 entri `float32`) untuk konversi sRGB → Linear RGB secara instan sebelum melakukan *downsampling* bilinear.
 
 #### `build_deflection_lut(u_steps=64, angle_steps=192)`
-* **Tujuan:** Menghitung tabel pembelokan sinar dan *beam Jacobian* satu kali saja saat *startup* (~750 ms) menggunakan RK4 2D tervektorisasi.
+* **Tujuan:** Menghitung tabel pembelokan sinar satu kali saja saat *startup* menggunakan integrasi 2D **SoA Velocity Verlet** tervektorisasi (1 evaluasi percepatan per langkah).
 * **Parameter:**
   - `u_steps` (`int`): jumlah sampel sepanjang $u = r_s / r \in [0.002, 0.50]$.
   - `angle_steps` (`int`): jumlah sampel sepanjang sudut emisi lokal $\delta \in [0, \pi]$.
@@ -91,15 +90,14 @@ Representasi objek 3D standar berbentuk bola (*sphere planet*):
 * **Detail Fisika & Numerik:**
   - Karena menggunakan variabel tak berdimensi $u = r_s / r$, tabel ini **berlaku untuk semua nilai massa / $r_s$** tanpa perlu dihitung ulang saat pengguna menggeser slider massa.
   - Mengakumulasi sudut belok secara inkremental di tiap langkah (`arctan2(v_old × v_new, v_old · v_new)`) sehingga aman dari diskontinuitas *branch-cut* $2\pi$ pada sinar yang memutar penuh di sekitar *photon sphere*.
-  - Menghitung `jacobian = |d(deflection)/d(delta)|` dengan `np.gradient` sebagai estimasi seberapa kuat dua sinar bertetangga melebar (dasar pemilihan level mipmap).
 
 #### `lookup_deflection_lut(lut, u, delta)`
-* **Tujuan:** Mengambil sisa sudut belok ke tak hingga dan nilai *beam Jacobian* secara instan ($O(1)$ per sinar).
+* **Tujuan:** Mengambil sisa sudut belok ke tak hingga secara instan ($O(1)$ per sinar).
 * **Parameter:**
   - `lut` (`DeflectionLUT`): tabel prekomputasi.
   - `u` (`np.ndarray`): array nilai $r_s / r$.
   - `delta` (`np.ndarray`): array sudut sinar terhadap vektor radial keluar $\hat{\mathbf{r}}$.
-* **Return:** tuple `(deflection_angle, beam_jacobian)` masing-masing berbentuk `(N,)`.
+* **Return:** `deflection_angle` berbentuk `(N,)`.
 * **Detail Implementasi:** Menormalisasi `(u, delta)` ke indeks grid lalu melakukan interpolasi bilinear pada keempat tetangga terdekat.
 
 #### `_sample_equirect_level(tex, u, v)`
@@ -135,22 +133,10 @@ Representasi objek 3D standar berbentuk bola (*sphere planet*):
     $$\mathbf{v}_0 = \mathbf{d}_{\parallel} + \frac{\mathbf{d}_{\perp}}{\sqrt{1 - r_s / r_0}}$$
   - Dengan skalasi ini, momentum sudut spesifik $h = \|\mathbf{r}_0 \times \mathbf{v}_0\|$ sama persis dengan *impact parameter* eksak $b = r_0 \sin\delta / \sqrt{1 - r_s/r_0}$ dan konstan sepanjang integrasi.
 
-#### `geodesic_acceleration(pos, h2, rs)`
-* **Tujuan:** Menghitung percepatan pembelokan foton dalam ruang-waktu Schwarzschild pada koordinat Kartesian 3D.
-* **Parameter:**
-  - `pos` (`np.ndarray`): posisi sinar aktif `(M, 3)`.
-  - `h2` (`np.ndarray`): kuadrat momentum sudut spesifik $h^2$ tiap sinar `(M,)`.
-  - `rs` (`float`): radius Schwarzschild.
-* **Return:** vektor percepatan `(M, 3)`.
-* **Rumus:**
-  $$\mathbf{a}(\mathbf{r}) = -\frac{3}{2} r_s h^2 \frac{\mathbf{r}}{\|\mathbf{r}\|^5}$$
-  Bentuk 3D ini menghasilkan lintasan identik dengan persamaan Binet $d^2u/d\varphi^2 + u = \frac{3}{2} r_s u^2$, termasuk *photon sphere* tepat pada $r = 1.5\,r_s$ dan sudut belok medan lemah $\Delta\theta = 4GM / (c^2 b)$.
-
-#### `rk4_step(pos, vel, h2, rs, dt)`
-* **Tujuan:** Memajukan posisi dan kecepatan sinar melengkung sejauh satu langkah waktu/parameter afin `dt` dengan metode **Runge-Kutta orde 4 (RK4)**.
-* **Parameter:** `pos`, `vel` (`(M, 3)`), `h2` (`(M,)`), `rs` (`float`), dan `dt` (`(M,)` langkah adaptif per sinar).
-* **Return:** `(pos_next, vel_next)` berbentuk `(M, 3)`.
-* **Alasan:** RK4 memiliki galat lokal $O(\Delta t^5)$, jauh lebih stabil daripada Euler di sekitar *photon sphere* tempat kelengkungan berubah drastis.
+#### `geodesic_acceleration` & Integrasi Sinar (Velocity Verlet SoA)
+Pada versi teroptimasi, fungsi `geodesic_acceleration` dan `rk4_step` sebelumnya digabung langsung ke dalam loop **SoA Velocity Verlet (Kick-Drift-Kick)** di `render_scene_3d` dan `build_deflection_lut`. Percepatan efektif geodesik foton Schwarzschild tetap identik:
+$$\mathbf{a}(\mathbf{r}) = -\frac{3}{2} r_s h^2 \frac{\mathbf{r}}{\|\mathbf{r}\|^5}$$
+namun hanya membutuhkan **1 evaluasi percepatan per langkah** (dibandingkan 4 pada RK4) dengan array 1D kontigu (`px, py, pz, vx, vy, vz, ax, ay, az`) untuk performa jauh lebih tinggi di NumPy.
 
 #### `intersect_segment_sphere(p0, p1, center, radius)`
 * **Tujuan:** Menguji apakah segmen garis *piecewise-linear* $[\mathbf{p}_0, \mathbf{p}_1]$ menabrak bola planet 3D (konsep inti *nonlinear ray intersection* Gröller 1995).
@@ -210,13 +196,13 @@ Representasi objek 3D standar berbentuk bola (*sphere planet*):
 #### `render_scene_3d(skybox_mipmaps, lut, width, height, cam_pos, cam_target=None, fov_deg=55.0, rs=1.0, planet=None, show_disk=True, use_lut_aa=True, max_steps=120, disk_spin_time=0.0)`
 * **Tujuan:** Menyatukan seluruh pipeline hybrid Gröller + Bruneton menjadi satu gambar akhir `PIL.Image`.
 * **Tahapan Eksekusi:**
-  1. **Bangkitkan sinar & bounding sphere:** Menghitung $R_{\text{escape}}$ yang melingkupi piringan akresi dan planet 3D, serta mengambil *initial Jacobian* dari LUT Bruneton.
-  2. **Early Bypass (Step 0):** Sinar di luar $R_{\text{escape}}$ yang bergerak menjauh atau memenuhi ketidaksetaraan Schwarzschild $h^2 > R_{\text{escape}}^2 / (1 - r_s / R_{\text{escape}})$ dipastikan tidak akan pernah mencapai planet, disk, maupun black hole — sehingga langsung dilewatkan ke tahap LUT tanpa integrasi RK4.
-  3. **Active-Ray Compaction + Loop RK4:** Hanya sinar aktif yang diintegrasikan dengan langkah adaptif (sangat rapat dekat *photon sphere* dan planet, lebih longgar di jarak jauh). Di setiap segmen:
-     - Menguji interseksi planet dan disk; jika keduanya kena di segmen yang sama, dibandingkan `t_disk < t_planet` agar oklusi planet akurat.
-     - Mengakumulasi warna disk secara *semi-transparent alpha compositing* (`accum_rgb += transmittance * emission`) sehingga sinar bisa menembus beberapa lapisan piringan (sisi depan + sisi lensed atas/bawah + *photon ring*).
-     - Menghentikan sinar yang menabrak planet, terserap *event horizon* ($r \le 1.03\,r_s$), memiliki transmitansi $< 1.5\%$, atau lolos keluar $R_{\text{escape}}$.
-  4. **Far-Field LUT Completion & Skybox Sampling:** Untuk sinar yang lolos, kecepatan ODE dikonversi kembali ke arah ortonormal pengamat statis, sisa pembelokan diambil dari `lookup_deflection_lut`, lalu arah akhir di tak hingga disampling pada skybox menggunakan `sample_skybox_mipmapped` dengan *beam stretch* gabungan (Jacobian LUT + divergensi piksel layar).
+  1. **Bangkitkan sinar & bounding sphere:** Menghitung $r_{\text{core\_esc}}$ (black hole + disk) dan radius luar planet jika aktif.
+  2. **Early Bypass (Step 0):** Sinar di luar $r_{\text{core\_esc}}$ yang bergerak menjauh atau memenuhi ketidaksetaraan Schwarzschild $h^2 > r_{\text{core\_esc}}^2 / (1 - r_s / r_{\text{core\_esc}})$ langsung dilewatkan ke tahap LUT — kecuali sinar yang berpotensi melintas dekat bounding sphere planet 3D.
+  3. **Active-Ray Compaction + Loop SoA Velocity Verlet:** Hanya sinar aktif yang disimpan dalam array 1D kontigu (`px, py, pz, vx, vy, vz, ax, ay, az`) dan diintegrasikan dengan metode *Kick-Drift-Kick* (1 evaluasi percepatan $\mathbf{a} = -\frac{3}{2} r_s h^2 \mathbf{r}/\|\mathbf{r}\|^5$ per langkah) serta langkah `dt` adaptif. Di setiap segmen:
+     - Uji interseksi planet 3D hanya dipanggil pada subset sinar di dekat *bounding sphere* segmen terhadap planet.
+     - Uji interseksi piringan akresi ($y = 0$) dibandingkan dengan `t_planet` agar oklusi akurat, lalu warna disk diakumulasi secara *front-to-back alpha compositing*.
+     - Menghentikan sinar yang menabrak planet, terserap *event horizon* ($r \le 1.03\,r_s$), memiliki transmitansi $< 1.5\%$, atau lolos keluar bounding sphere.
+  4. **Far-Field LUT Completion & Skybox Sampling:** Untuk sinar yang lolos, kecepatan ODE dikonversi kembali ke arah ortonormal pengamat statis, sisa pembelokan diambil dari `lookup_deflection_lut`, lalu arah akhir di tak hingga disampling pada skybox menggunakan `sample_skybox_mipmapped` dengan *screen-space beam stretch* yang tepi shadow/planet-nya di-*mask*.
   5. **Tone Mapping:** Mengonversi buffer HDR ke `PIL.Image` RGB melalui `tone_map_aces`.
 
 ---
@@ -225,7 +211,7 @@ Representasi objek 3D standar berbentuk bola (*sphere planet*):
 
 #### `convert_to_surface(image, target_size=None)`
 * **Tujuan:** Mengonversi hasil render `PIL.Image` menjadi `pygame.Surface` siap tampil di layar.
-* **Detail:** Jika `target_size` berbeda dari ukuran gambar (misalnya saat mode *preview* cepat `200 × 116` diperbesar ke viewport `720 × 420`), fungsi melakukan *resize* bilinear secara otomatis.
+* **Detail:** Jika `target_size` berbeda dari ukuran gambar (misalnya saat mode *preview* cepat `200 × 116` diperbesar ke viewport `720 × 420`), fungsi melakukan *scaling* via `pygame.transform.smoothscale` langsung pada `Surface` tanpa alokasi ulang buffer besar di PIL.
 
 #### `draw_slider(screen, font, x, y, slider_width, label, value, min_value, max_value, fmt=".2f")`
 * **Tujuan:** Menggambar komponen slider linier (label nilai, track abu-abu, bar progres biru, dan *handle* lingkaran) pada panel kontrol kanan.
@@ -239,7 +225,7 @@ Representasi objek 3D standar berbentuk bola (*sphere planet*):
 #### `main()`
 * **Tujuan:** Menjalankan aplikasi interaktif 3D Pygame.
 * **Alur Kerja:**
-  - Memuat daftar skybox (`starfield_loop_2.jpg`, `porygon.jpg`) menjadi mipmap dan memanggil `build_deflection_lut()` satu kali di awal.
+  - Memuat skybox awal (`starfield_loop_2.jpg`) menjadi mipmap dan memanggil `build_deflection_lut()` satu kali di awal; skybox berikutnya dimuat & di-*cache* secara *lazy* saat tombol *Next Sky* diklik.
   - Mengelola interaksi pengguna: *drag* di viewport untuk orbit kamera (`yaw`, `pitch`), *scroll mouse* untuk zoom (`cam_dist`), tiga slider (`Radius Rs`, `Cam Distance`, `Planet Orbit`), dan empat tombol (*Next Sky*, *Accretion Disk*, *3D Planet*, *Bruneton LUT AA*).
   - Menerapkan strategi **dua resolusi**: saat pengguna masih menggeser slider atau mengorbit kamera, render dilakukan pada resolusi preview `200 × 116` (`max_steps=80`) agar tetap responsif; begitu tombol mouse dilepas, otomatis merender ulang resolusi penuh `720 × 420` (`max_steps=125`).
 

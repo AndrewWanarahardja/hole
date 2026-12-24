@@ -85,7 +85,16 @@ def planet_from_orbit(
 # 1. Prekomputasi & Tekstur (Inspirasi: Eric Bruneton 2020)
 # ---------------------------------------------------------------------------
 
-def build_skybox_mipmaps(image: Image.Image, max_levels: int = 6) -> list[np.ndarray]:
+# Daftar preset skybox bawaan proyek (label UI, path file)
+SKYBOX_PRESETS: dict[str, str] = {
+    "dark": "dark space skybox.png",
+    "multi": "multi-coloured skybox.png",
+    "starfield": "starfield_loop_2.jpg",
+    "porygon": "porygon.jpg",
+}
+
+
+def build_skybox_mipmaps(image: Image.Image, max_levels: int = 8) -> list[np.ndarray]:
     """
     Membangun piramida mipmap (linear RGB float32) dari gambar latar belakang equirectangular.
     Setiap level menurunkan resolusi 2x agar sampling di dekat photon sphere tidak aliasing.
@@ -104,6 +113,20 @@ def build_skybox_mipmaps(image: Image.Image, max_levels: int = 6) -> list[np.nda
         current = current.resize((max(1, w // 2), max(1, h // 2)), Image.Resampling.BILINEAR)
 
     return mipmaps
+
+
+def infer_skybox_tile_scale(mipmaps: list[np.ndarray]) -> float:
+    """
+    Menentukan faktor tiling UV secara otomatis berdasarkan dimensi tekstur skybox:
+      - 1.0 untuk panorama equirectangular 2:1 beresolusi tinggi (mis. 4096x2048) agar
+        pemetaan bola 360x180 derajat mulus tanpa pengulangan atau lipatan di ekuator.
+      - 2.0 untuk gambar latar kecil non-equirectangular lama agar tetap tajam di FOV sempit.
+    """
+    h, w, _ = mipmaps[0].shape
+    aspect = w / max(h, 1)
+    if w >= 1024 and abs(aspect - 2.0) < 0.05:
+        return 1.0
+    return 2.0
 
 
 def build_deflection_lut(u_steps: int = 64, angle_steps: int = 192) -> DeflectionLUT:
@@ -275,23 +298,28 @@ def sample_skybox_mipmapped(
     directions: np.ndarray,
     beam_stretch: np.ndarray,
     use_mipmaps: bool = True,
-    tile_scale: float = 2.0,
+    tile_scale: float | None = None,
 ) -> np.ndarray:
     """
     Mengambil warna skybox 3D menggunakan pemetaan equirectangular + pemilihan mipmap (trilinear).
     Level mipmap ditentukan dari faktor pelebaran beam (beam_stretch) agar area dekat
     photon sphere halus dan bebas shimmering/aliasing.
     """
+    if tile_scale is None:
+        tile_scale = infer_skybox_tile_scale(mipmaps)
+
     dx = directions[:, 0]
     dy = np.clip(directions[:, 1], -1.0, 1.0)
     dz = directions[:, 2]
 
-    # Tiling halus (2x) agar resolusi tekstur latar tetap tajam pada FOV sempit
-    u = (np.arctan2(dz, dx) / (2.0 * np.pi) + 0.5) * tile_scale
-    v = (np.arccos(dy) / np.pi) * tile_scale
-    # Pantulkan koordinat v secara mulus (mirrored repeat) agar tidak ada jahitan di kutub
-    v_mod = np.mod(v, 2.0)
-    v = np.where(v_mod > 1.0, 2.0 - v_mod, v_mod)
+    u = np.arctan2(dz, dx) / (2.0 * np.pi) + 0.5
+    v = np.arccos(dy) / np.pi
+
+    if abs(tile_scale - 1.0) > 1e-6:
+        # Tiling halus + pantulan vertikal (mirrored repeat) untuk latar kecil non-equirectangular
+        u = u * tile_scale
+        v_mod = np.mod(v * tile_scale, 2.0)
+        v = np.where(v_mod > 1.0, 2.0 - v_mod, v_mod)
 
     if not use_mipmaps or len(mipmaps) <= 1:
         return _sample_equirect_level(mipmaps[0], u, v)
@@ -724,6 +752,7 @@ def render_scene_3d(
     relativistic: bool = True,
     use_hybrid_lut: bool = True,
     view_mode: str = "shaded",
+    sky_tile_scale: float | None = None,
 ) -> Image.Image:
     """
     Merender scene 3D gravitational lensing secara hybrid:
@@ -1042,7 +1071,11 @@ def render_scene_3d(
 
         if view_mode == "shaded":
             sky_rgb = sample_skybox_mipmapped(
-                skybox_mipmaps, d_inf, beam_stretch, use_mipmaps=use_lut_aa
+                skybox_mipmaps,
+                d_inf,
+                beam_stretch,
+                use_mipmaps=use_lut_aa,
+                tile_scale=sky_tile_scale,
             )
             accum_rgb[esc_mask] += transmittance[esc_mask, None] * sky_rgb
 

@@ -86,10 +86,15 @@ def main() -> None:
     preview_w, preview_h = 200, 134
     panel_width = 260
 
-    backgrounds = ["starfield_loop_2.jpg", "porygon.jpg"]
-    sky_mipmaps: list[list[np.ndarray] | None] = [None] * len(backgrounds)
+    skyboxes = [
+        ("Dark Space", "dark space skybox.png"),
+        ("Multi-Colour", "multi-coloured skybox.png"),
+        ("Starfield", "starfield_loop_2.jpg"),
+        ("Porygon", "porygon.jpg"),
+    ]
+    sky_mipmaps: list[list[np.ndarray] | None] = [None] * len(skyboxes)
     bg_index = 0
-    sky_mipmaps[bg_index] = build_skybox_mipmaps(Image.open(backgrounds[bg_index]))
+    sky_mipmaps[bg_index] = build_skybox_mipmaps(Image.open(skyboxes[bg_index][1]))
 
     # Prekomputasi LUT pembelokan Bruneton sekali saja saat startup
     print("Precomputing Schwarzschild deflection LUT...")
@@ -201,9 +206,9 @@ def main() -> None:
                         planet_orbit = slider_value_linear(mx, sx, sw, min_orbit, max_orbit)
                         needs_render, render_preview = True, True
                     elif btn_next.collidepoint(mx, my):
-                        bg_index = (bg_index + 1) % len(backgrounds)
+                        bg_index = (bg_index + 1) % len(skyboxes)
                         if sky_mipmaps[bg_index] is None:
-                            sky_mipmaps[bg_index] = build_skybox_mipmaps(Image.open(backgrounds[bg_index]))
+                            sky_mipmaps[bg_index] = build_skybox_mipmaps(Image.open(skyboxes[bg_index][1]))
                         needs_render, render_preview = True, False
                     elif btn_disk.collidepoint(mx, my):
                         show_disk = not show_disk
@@ -311,7 +316,7 @@ def main() -> None:
         draw_slider(screen, font, sx, slider_y_dist, sw, "Cam Distance", cam_dist, min_dist, max_dist, ".1f")
         draw_slider(screen, font, sx, slider_y_planet, sw, "Planet Orbit (deg)", planet_orbit, min_orbit, max_orbit, ".0f")
 
-        draw_button(screen, small_font, btn_next, f"Sky: {backgrounds[bg_index][:14]}", active=False)
+        draw_button(screen, small_font, btn_next, f"Sky: {skyboxes[bg_index][0]}", active=False)
         draw_button(screen, small_font, btn_disk, f"Accretion Disk: {'ON' if show_disk else 'OFF'}", active=show_disk)
         draw_button(screen, small_font, btn_planet, f"3D Planet: {'ON' if show_planet else 'OFF'}", active=show_planet)
         draw_button(screen, small_font, btn_aa, f"Bruneton LUT AA: {'ON' if use_lut_aa else 'OFF'}", active=use_lut_aa)

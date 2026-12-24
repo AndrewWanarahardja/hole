@@ -12,12 +12,14 @@ Menghasilkan gambar perbandingan dan tabel metrik Markdown untuk Technical Repor
 Output disimpan ke folder `eval_outputs/`.
 """
 
+import argparse
 from pathlib import Path
 import time
 import numpy as np
 from PIL import Image, ImageDraw
 
 from lensing3d import (
+    SKYBOX_PRESETS,
     build_deflection_lut,
     build_skybox_mipmaps,
     orbital_camera_position,
@@ -57,11 +59,21 @@ def _psnr_mae(ref: Image.Image, test: Image.Image) -> tuple[float, float]:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Quantitative Evaluation & Ablation Benchmark")
+    parser.add_argument(
+        "--bg",
+        type=str,
+        default="multi-coloured skybox.png",
+        help="Skybox image path or preset (dark | multi | starfield | porygon)",
+    )
+    args = parser.parse_args()
+    bg_path = SKYBOX_PRESETS.get(args.bg.lower(), args.bg)
+
     out_dir = Path("eval_outputs")
     out_dir.mkdir(exist_ok=True)
 
     t0 = time.perf_counter()
-    sky = build_skybox_mipmaps(Image.open("starfield_loop_2.jpg"))
+    sky = build_skybox_mipmaps(Image.open(bg_path))
     lut = build_deflection_lut(u_steps=64, angle_steps=192)
     prep_ms = (time.perf_counter() - t0) * 1000.0
     print(f"# Benchmark Results\n\n- Prep (Mipmaps + LUT): **{prep_ms:.1f} ms**\n")

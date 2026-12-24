@@ -38,7 +38,7 @@ Kontrol:
   - **`Cam Distance`:** Mengatur jarak kamera dari pusat black hole.
   - **`Planet Orbit (deg)`:** Menggerakkan posisi planet 3D mengelilingi black hole (coba geser ke sekitar `170°–185°` untuk melihat planet teregang menjadi cincin/busur Einstein di belakang black hole).
 - **Tombol Panel Kanan:**
-  - **`Sky`:** Mengganti tekstur latar belakang (*skybox* *equirectangular*).
+  - **`Sky`:** Mengganti tekstur latar belakang (*skybox* *equirectangular*: `Dark Space`, `Multi-Colour`, `Starfield`, `Porygon`).
   - **`Accretion Disk`:** Menyalakan/mematikan piringan akresi di sekitar black hole.
   - **`3D Planet`:** Menyalakan/mematikan objek planet 3D yang mengorbit black hole.
   - **`Bruneton LUT AA`:** Menyalakan/mematikan *mipmap anti-aliasing* untuk mengurangi *shimmering* di dekat *photon sphere*.
@@ -54,17 +54,21 @@ Kontrol:
 
 ## Menjalankan CLI Renderer
 ```bash
-# Render default 3D (black hole + accretion disk + 3D sphere planet + HDR bloom)
-python parse.py --bg starfield_loop_2.jpg --out render_3d.png
+# Render default 3D dengan skybox equirectangular 4K (preset: dark | multi | starfield | porygon)
+python parse.py --bg dark --out render_dark.png
+python parse.py --bg multi --out render_multi.png
+
+# Atau langsung sebutkan path file skybox
+python parse.py --bg "multi-coloured skybox.png" --out render_3d.png
 
 # Mode visualisasi diagnostik (shaded | deflection | lod | fate)
-python parse.py --bg starfield_loop_2.jpg --view deflection --out diag_deflection.png
+python parse.py --bg multi --view deflection --out diag_deflection.png
 
 # Render tanpa bloom / tanpa efek relativistik / tanpa early bypass (pure numerical)
-python parse.py --bg starfield_loop_2.jpg --no-bloom --no-relativistic --no-bypass --out ref_full.png
+python parse.py --bg dark --no-bloom --no-relativistic --no-bypass --out ref_full.png
 
 # Animasi GIF planet melintas di belakang black hole sambil disk berputar
-python parse.py --bg starfield_loop_2.jpg --planet-angle 180 --pitch 3 --width 480 --height 270 --animate 36 --fps 15 --out orbit.gif
+python parse.py --bg multi --planet-angle 180 --pitch 3 --width 480 --height 270 --animate 36 --fps 15 --out orbit.gif
 ```
 
 ## Reproduksi Hasil Evaluasi & Benchmark

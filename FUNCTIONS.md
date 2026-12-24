@@ -73,13 +73,18 @@ Representasi objek 3D standar berbentuk bola (*sphere planet*):
 
 ### Bagian Prekomputasi & Tekstur (Inspirasi: Eric Bruneton 2020)
 
-#### `build_skybox_mipmaps(image, max_levels=6)`
+#### `build_skybox_mipmaps(image, max_levels=8)`
 * **Tujuan:** Membangun piramida tekstur (*mipmap*) berruang warna **Linear RGB** dari gambar latar belakang *equirectangular*.
 * **Parameter:**
   - `image` (`PIL.Image.Image`): gambar latar belakang input.
-  - `max_levels` (`int`): jumlah maksimum level mipmap (tiap level mengecil 2× lebar & tinggi).
+  - `max_levels` (`int`): jumlah maksimum level mipmap (default `8`, cukup untuk menurunkan skybox 4K `4096 × 2048` hingga `32 × 16`, berhenti otomatis jika dimensi $\le 16$).
 * **Return:** `list[np.ndarray]` berisi array `(H_k, W_k, 3)` bertipe `float32` dalam rentang `[0, 1]`.
 * **Detail Implementasi:** Menggunakan tabel lookup `_SRGB_TO_LINEAR` (256 entri `float32`) untuk konversi sRGB → Linear RGB secara instan sebelum melakukan *downsampling* bilinear.
+
+#### `infer_skybox_tile_scale(mipmaps)`
+* **Tujuan:** Menentukan faktor *tiling* UV secara otomatis berdasarkan dimensi skybox level 0:
+  - Mengembalikan `1.0` untuk panorama *equirectangular* 2:1 beresolusi tinggi ($\text{lebar} \ge 1024$, rasio $\approx 2.0$, seperti `dark space skybox.png` dan `multi-coloured skybox.png`) agar dipetakan penuh $360^\circ \times 180^\circ$ tanpa pengulangan atau lipatan di ekuator.
+  - Mengembalikan `2.0` untuk tekstur latar kecil non-*equirectangular* lama (`starfield_loop_2.jpg`, `porygon.jpg`).
 
 #### `build_deflection_lut(u_steps=64, angle_steps=192)`
 * **Tujuan:** Menghitung tabel pembelokan sinar satu kali saja saat *startup* menggunakan integrasi 2D **SoA Velocity Verlet** tervektorisasi (1 evaluasi percepatan per langkah).
@@ -104,14 +109,14 @@ Representasi objek 3D standar berbentuk bola (*sphere planet*):
 * **Tujuan:** Fungsi bantu internal untuk *bilinear texture lookup* pada satu level tekstur *equirectangular*.
 * **Detail Implementasi:** Koordinat horizontal `u` membungkus secara siklik (`% 1.0`), sedangkan koordinat vertikal `v` di-*clamp* pada `[0, 1]`.
 
-#### `sample_skybox_mipmapped(mipmaps, directions, beam_stretch, use_mipmaps=True, tile_scale=2.0)`
+#### `sample_skybox_mipmapped(mipmaps, directions, beam_stretch, use_mipmaps=True, tile_scale=None)`
 * **Tujuan:** Mengambil warna skybox 3D dari arah akhir sinar dengan *anti-aliasing* berbasis *mipmap* (*trilinear filtering*).
 * **Parameter:**
   - `mipmaps` (`list[np.ndarray]`): piramida tekstur hasil `build_skybox_mipmaps`.
   - `directions` (`np.ndarray`): vektor arah sinar 3D ternormalisasi `(N, 3)`.
-  - `beam_stretch` (`np.ndarray`): faktor pelebaran berkas sinar `(N,)` dari Jacobian LUT & divergensi layar.
+  - `beam_stretch` (`np.ndarray`): faktor pelebaran berkas sinar `(N,)` dari divergensi arah layar.
   - `use_mipmaps` (`bool`): jika `False`, langsung sampling level 0 (berguna untuk membandingkan efek AA).
-  - `tile_scale` (`float`): pengali *tiling* UV (`2.0`) dengan pantulan vertikal (*mirrored repeat*) agar tekstur latar tetap tajam pada FOV sempit tanpa jahitan kutub.
+  - `tile_scale` (`float | None`): jika `None`, dipilih otomatis via `infer_skybox_tile_scale` (`1.0` untuk panorama *equirectangular* 2:1 sejati, `2.0` + *mirrored repeat* untuk gambar latar kecil lama).
 * **Return:** warna Linear RGB berbentuk `(N, 3)`.
 * **Rumus LOD:**
   $$\text{LOD} = \operatorname{clip}\!\left(\log_2(\max(1, \text{beam\_stretch})),\; 0,\; L_{\max}\right)$$
@@ -240,7 +245,7 @@ namun hanya membutuhkan **1 evaluasi percepatan per langkah** (dibandingkan 4 pa
 * **Tujuan:** Validator `argparse` untuk memastikan jarak kamera `--distance` berada di rentang aman `[5.0, 50.0]`.
 
 #### `parse_arguments()`
-* **Tujuan:** Mendefinisikan seluruh argumen baris perintah (`--bg`, `--out`, `--width`, `--height`, `--rs`, `--distance`, `--yaw`, `--pitch`, `--fov`, `--planet-angle`, `--planet-radius`, `--no-planet`, `--no-disk`, `--no-aa`).
+* **Tujuan:** Mendefinisikan seluruh argumen baris perintah (`--bg` yang mendukung preset `dark | multi | starfield | porygon` atau path file langsung, `--tile-scale`, `--out`, `--width`, `--height`, `--rs`, `--distance`, `--yaw`, `--pitch`, `--fov`, `--planet-angle`, `--planet-radius`, `--no-planet`, `--no-disk`, `--no-aa`, `--no-bloom`, `--no-relativistic`, `--no-bypass`, `--view`, `--spin-time`, `--animate`, `--fps`).
 
 #### `main()`
 * **Tujuan:** Menjalankan rendering *headless* dari terminal tanpa mengimpor Pygame: memuat skybox, membangun mipmap & LUT, merender scene 3D melalui `render_scene_3d` (`max_steps=140`), mencetak durasi prekomputasi serta render, lalu menyimpan hasilnya ke `--out`.

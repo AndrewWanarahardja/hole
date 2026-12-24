@@ -2,9 +2,10 @@
 CLI Renderer untuk 3D Black Hole Gravitational Lensing
 ======================================================
 Contoh penggunaan:
-  python parse.py --bg starfield_loop_2.jpg --out render_3d.png
-  python parse.py --bg starfield_loop_2.jpg --planet-angle 175 --pitch 8 --out lensed_planet.png
-  python parse.py --bg starfield_loop_2.jpg --rs 1.4 --distance 13 --no-disk --out pure_lensing.png
+  python parse.py --bg dark --out render_dark.png
+  python parse.py --bg multi --out render_multi.png
+  python parse.py --bg "multi-coloured skybox.png" --planet-angle 175 --pitch 8 --out lensed_planet.png
+  python parse.py --bg "dark space skybox.png" --rs 1.4 --distance 13 --no-disk --out pure_lensing.png
 """
 
 import argparse
@@ -13,6 +14,7 @@ import time
 from PIL import Image
 
 from lensing3d import (
+    SKYBOX_PRESETS,
     build_deflection_lut,
     build_skybox_mipmaps,
     orbital_camera_position,
@@ -42,7 +44,18 @@ def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="3D Black Hole Gravitational Lensing Renderer (Bruneton + Groller)"
     )
-    parser.add_argument("--bg", type=str, default="starfield_loop_2.jpg", help="Background skybox image")
+    parser.add_argument(
+        "--bg",
+        type=str,
+        default="dark space skybox.png",
+        help="Background skybox image path or preset (dark | multi | starfield | porygon)",
+    )
+    parser.add_argument(
+        "--tile-scale",
+        type=float,
+        default=None,
+        help="Override skybox UV tiling scale (default: auto 1.0 for 2:1 equirectangular, 2.0 otherwise)",
+    )
     parser.add_argument("--out", type=str, default="output_3d.png", help="Output image path")
     parser.add_argument("--width", type=int, default=800, help="Output width in pixels")
     parser.add_argument("--height", type=int, default=450, help="Output height in pixels")
@@ -76,8 +89,10 @@ def main() -> None:
     """Menjalankan pipeline rendering 3D dari CLI dan menyimpan hasilnya ke file gambar/GIF."""
     args = parse_arguments()
 
+    bg_path = SKYBOX_PRESETS.get(args.bg.lower(), args.bg)
+
     t0 = time.perf_counter()
-    sky_img = Image.open(args.bg).convert("RGB")
+    sky_img = Image.open(bg_path).convert("RGB")
     sky_mipmaps = build_skybox_mipmaps(sky_img)
     lut = build_deflection_lut(u_steps=64, angle_steps=192)
     t_prep = (time.perf_counter() - t0) * 1000.0
@@ -114,6 +129,7 @@ def main() -> None:
                 relativistic=not args.no_relativistic,
                 use_hybrid_lut=use_hybrid,
                 view_mode=args.view,
+                sky_tile_scale=args.tile_scale,
             )
             frames.append(frame)
             print(f"Frame {i + 1}/{n} (planet={angle:.1f} deg)")
@@ -151,6 +167,7 @@ def main() -> None:
         relativistic=not args.no_relativistic,
         use_hybrid_lut=use_hybrid,
         view_mode=args.view,
+        sky_tile_scale=args.tile_scale,
     )
     t_render = (time.perf_counter() - t1) * 1000.0
 
